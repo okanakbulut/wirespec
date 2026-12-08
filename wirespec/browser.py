@@ -164,6 +164,37 @@ def chrome_argv(
         "--disable-background-timer-throttling",
         "--disable-backgrounding-occluded-windows",
         "--disable-renderer-backgrounding",
+        # Everything a person's Chrome runs that no test reads: built-in
+        # extensions, the on-device model and the services that feed it,
+        # translate, cast, sync, updates, reports. Measured on a parallel
+        # suite, the extensions were five of every eight renderers and the
+        # model service cost more than every page renderer together.
+        "--disable-extensions",
+        "--disable-component-extensions-with-background-pages",
+        "--disable-component-update",
+        "--disable-background-networking",
+        "--disable-default-apps",
+        "--disable-sync",
+        "--disable-domain-reliability",
+        "--disable-client-side-phishing-detection",
+        "--disable-breakpad",
+        "--no-service-autorun",
+        "--password-store=basic",
+        "--use-mock-keychain",
+        "--metrics-recording-only",
+        "--mute-audio",
+        (
+            "--disable-features="
+            "OptimizationGuideModelDownloading,"
+            "OptimizationHintsFetching,"
+            "OptimizationTargetPrediction,"
+            "OptimizationHints,"
+            "OnDeviceModelPerformanceParams,"
+            "Translate,"
+            "MediaRouter,"
+            "AutofillServerCommunication,"
+            "InterestFeedContentSuggestions"
+        ),
     ]
     if not headed:
         argv.append("--headless=new")
