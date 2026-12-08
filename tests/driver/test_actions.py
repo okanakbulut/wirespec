@@ -609,3 +609,24 @@ async def test_setting_files_on_something_that_is_not_a_file_input_says_so(page:
     await page.goto("/actions.html")
     with pytest.raises(ValueError, match="not a file input"):
         await page.locator("#text").set_input_files(payload)
+
+
+async def test_a_press_the_page_moved_away_from_is_pressed_again(page: Page) -> None:
+    """The hit test answers for the instant it is asked; the page can move
+    before the press. Here it scrolls the target out from under the pointer as
+    the pointer arrives, so the press lands on the decoy. It must not count as
+    the click: the decoy hears nothing, and the click is made again."""
+    await page.goto("/shifting.html")
+    await page.evaluate("() => { window.__steal = 1 }")
+    await page.locator("#target").click()
+    assert await page.evaluate("() => window.__thefts") == 1
+    assert await page.evaluate("() => window.__log") == ["target"]
+
+
+async def test_a_press_that_keeps_missing_names_what_it_landed_on(page: Page) -> None:
+    await page.goto("/shifting.html")
+    await page.evaluate("() => { window.__steal = 1000 }")
+    with pytest.raises(WirespecTimeoutError) as raised:
+        await page.locator("#target").click(timeout=0.6)
+    assert "Decoy" in str(raised.value)
+    assert await page.evaluate("() => window.__log") == []

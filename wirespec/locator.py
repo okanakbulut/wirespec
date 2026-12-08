@@ -12,16 +12,16 @@ acquiring one costs a round trip before anything can happen.
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from wirespec.actionable import Verdict, actionable
+from wirespec.actionable import Verdict, actionable, arm, disarm
 from wirespec.cdp import accessibility as ax_domain
 from wirespec.cdp import dom as dom_domain
 from wirespec.cdp import domsnapshot as snapshot_domain
 from wirespec.cdp import input as input_domain
-from wirespec.errors import CDPError
+from wirespec.errors import NODE_GONE, CDPError, WirespecTimeoutError
 from wirespec.pickers import PICKER_TYPES, PickerError, fill_picker
 from wirespec.rendered import STYLES, text_by_backend_id
 from wirespec.resolve import text_contents
@@ -283,6 +283,47 @@ class Locator:
             timeout,
         )
 
+    async def _press(
+        self,
+        gesture: Callable[[float, float], Awaitable[None]],
+        *,
+        force: bool,
+        timeout: float,
+    ) -> None:
+        """Press at the point the checks approve, and make sure it landed there.
+
+        The page can move between the hit test and the press (``arm``). A press
+        that lands elsewhere is swallowed before the page hears it, so the checks
+        run again and the press is made again, until the deadline -- which then
+        names what the press kept landing on.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            verdict = await self._actionable(force=force, timeout=max(deadline - loop.time(), 0.0))
+            assert verdict.point is not None and verdict.node_id is not None
+            if force:
+                await gesture(*verdict.point)
+                return
+            try:
+                guard = await arm(self.page, verdict.node_id)
+            except CDPError as exc:
+                if NODE_GONE not in exc.message:
+                    raise
+                continue
+            try:
+                await gesture(*verdict.point)
+            finally:
+                missed = await disarm(self.page, guard)
+            if missed is None:
+                return
+            if loop.time() >= deadline:
+                at = f"{verdict.point[0]:.0f},{verdict.point[1]:.0f}"
+                raise WirespecTimeoutError(
+                    f"{self!r} was pressed at {at}, but the press landed on {missed}: the page moved between "
+                    f"the check and the press\n\n(waited {timeout:g}s)"
+                )
+
     async def click(
         self,
         *,
@@ -292,15 +333,15 @@ class Locator:
         timeout: float = DEFAULT_ACTION_TIMEOUT,
     ) -> None:
         with self.page.acting("click", self):
-            verdict = await self._actionable(force=force, timeout=timeout)
-            assert verdict.point is not None
-            await self.page.mouse.click(*verdict.point, button=button, click_count=click_count)
+            await self._press(
+                lambda x, y: self.page.mouse.click(x, y, button=button, click_count=click_count),
+                force=force,
+                timeout=timeout,
+            )
 
     async def dblclick(self, *, force: bool = False, timeout: float = DEFAULT_ACTION_TIMEOUT) -> None:
         with self.page.acting("dblclick", self):
-            verdict = await self._actionable(force=force, timeout=timeout)
-            assert verdict.point is not None
-            await self.page.mouse.dblclick(*verdict.point)
+            await self._press(self.page.mouse.dblclick, force=force, timeout=timeout)
 
     async def hover(self, *, force: bool = False, timeout: float = DEFAULT_ACTION_TIMEOUT) -> None:
         """``enabled=False``: hovering a disabled control is a thing a person
