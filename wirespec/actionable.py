@@ -65,13 +65,14 @@ from typing import TYPE_CHECKING
 from wirespec.cdp import css as css_domain
 from wirespec.cdp import dom as dom_domain
 from wirespec.cdp import page as page_domain
+from wirespec.cdp import runtime as runtime_domain
 from wirespec.errors import CDPError
 from wirespec.resolve import describe
 
 if TYPE_CHECKING:
     from wirespec.locator import Locator
 
-__all__ = ["Verdict", "actionable"]
+__all__ = ["Verdict", "actionable", "arm", "disarm"]
 
 #: One animation frame at 60 Hz. Only ever waited when the element was seen to
 #: move (see the module docstring).
@@ -614,3 +615,74 @@ async def _node_at(page, backend_node_id: int) -> dom_domain.Node | None:
         return (await page.session.send(dom_domain.DescribeNode(backend_node_id=backend_node_id))).node
     except CDPError:
         return None
+
+
+# -- the press itself ----------------------------------------------------------
+
+#: The listener that judges the press where it lands. Installed on the target's
+#: own window, capturing, so it hears the press before anything in the page
+#: does. Only a trusted ``pointerdown`` is judged; once one misses, every trusted
+#: pointer and mouse event after it is swallowed, so the element the press landed
+#: on never learns it was pressed and pressing again is safe.
+_GUARD = """function () {
+  const target = this;
+  const view = target.ownerDocument.defaultView;
+  const kinds = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
+  const state = { missed: null };
+  const name = (el) => {
+    const id = el.id || (el.getAttribute && el.getAttribute('name'));
+    const text = (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+    return (id ? el.nodeName + '#' + id : el.nodeName) + (text ? ' "' + text + '"' : '');
+  };
+  const on = (event) => {
+    if (!event.isTrusted) return;
+    if (state.missed === null && event.type === 'pointerdown' && !event.composedPath().includes(target)) {
+      state.missed = name(event.target);
+    }
+    if (state.missed !== null) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  for (const kind of kinds) view.addEventListener(kind, on, true);
+  state.release = () => {
+    for (const kind of kinds) view.removeEventListener(kind, on, true);
+    return state.missed;
+  };
+  return state;
+}"""
+
+
+async def arm(page, node_id: int) -> str:
+    """Watch where the coming press lands; returns the guard to ``disarm``.
+
+    Steps 7 and 8 answer for the instant they are asked, and the press happens
+    in a later one. Between them the page can still move -- a dialog closing
+    hands focus back to the control that opened it and scrolls it into view --
+    and a press at the approved point then lands on whatever took its place.
+    No wait closes that, because nothing announces the move in advance; only the
+    press can say where it went.
+    """
+    reply = await page.session.send(
+        runtime_domain.CallFunctionOn(function_declaration=_GUARD, object_id=await page.handle_for(node_id))
+    )
+    assert reply.result.object_id is not None
+    return reply.result.object_id
+
+
+async def disarm(page, guard: str) -> str | None:
+    """Take the guard down: ``None`` if the press reached the element, or the
+    element it landed on instead -- which heard nothing of it."""
+    try:
+        reply = await page.session.send(
+            runtime_domain.CallFunctionOn(
+                function_declaration="function () { return this.release(); }",
+                object_id=guard,
+                return_by_value=True,
+            )
+        )
+    except CDPError:
+        # The document is gone: the press navigated. A press that missed was
+        # swallowed and could not have.
+        return None
+    return reply.result.value

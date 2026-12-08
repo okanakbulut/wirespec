@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>the page moves between the hit test and the press</title>
+<style>
+  body { margin: 0; font: 13px system-ui, sans-serif; }
+  #box { height: 300px; width: 400px; overflow: auto; }
+  #decoy { display: block; width: 100%; height: 300px; }
+  #spacer { height: 900px; }
+  #target { display: block; width: 200px; height: 40px; }
+</style>
+
+<!-- What the hit test approves is #target. What sits at that point a moment
+     later is #decoy: the page scrolled its container back, the way a dialog
+     closing hands focus back to the control that opened it, scrolling it into
+     view. The hit test cannot see it coming; only the press itself can. -->
+<div id="box">
+  <button id="decoy">Decoy</button>
+  <div id="spacer"></div>
+  <button id="target">Target</button>
+</div>
+
+<script>
+  window.__log = [];
+  window.__thefts = 0;
+  const box = document.getElementById('box');
+  const target = document.getElementById('target');
+  const decoy = document.getElementById('decoy');
+  target.addEventListener('click', () => window.__log.push('target'));
+  decoy.addEventListener('click', () => window.__log.push('decoy'));
+  decoy.addEventListener('pointerdown', () => window.__log.push('decoy pressed'));
+
+  // How many times the page moves the target away as the pointer arrives:
+  // after the hit test, before the press. Set by the spec.
+  window.__steal = 0;
+  document.addEventListener('mousemove', () => {
+    if (window.__thefts < window.__steal && box.scrollTop > 0) {
+      window.__thefts++;
+      box.scrollTop = 0;
+    }
+  }, true);
+</script>
